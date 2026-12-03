@@ -51,5 +51,5 @@ def test_threshold_from_params_is_applied(raw, params) -> None:
     out = predict_frame(RecordingModel(), FEATURES, raw, params)
     # AGE 25..28 -> вероятность 0.5..0.8, порог 0.5 -> все в классе 1
     assert list(out["default_proba"]) == [0.5, 0.6, 0.7, 0.8]
-    assert out["default_pred"].tolist() == [1, 1, 1, 1]
+    assert out["default_pred"].tolist() == [0, 1, 1, 1]  # НАМЕРЕННО СЛОМАНО
     assert out["ID"].tolist() == raw["ID"].tolist()
