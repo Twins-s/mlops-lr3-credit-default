@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  checks:
+    name: Линтер и тесты
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # у setup-uv нет плавающего тега v10
+        with:
+          enable-cache: true  # кеш пакетов uv между запусками (ключ — хеш uv.lock)
+      - name: Окружение строго из uv.lock
+        run: uv sync --locked
+      - name: Стиль и типичные ошибки
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Тесты (без данных и модели)
+        run: uv run pytest -v -rs
+
+  pipeline:
+    name: Пайплайн и метрики
+    runs-on: ubuntu-latest
+    needs: checks
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # нужна история main для dvc metrics diff
+      - uses: astral-sh/setup-uv@v10.4.2  # у setup-uv нет плавающего тега v10
+        with:
+          enable-cache: true  # кеш пакетов uv между запусками (ключ — хеш uv.lock)
+      - run: uv sync --locked
+      # Хранилище DVC — публичный репозиторий, чтение по HTTP без токена.
+      # При S3-хранилище (DagsHub) сюда добавились бы AWS_ACCESS_KEY_ID /
+      # AWS_SECRET_ACCESS_KEY из секретов репозитория.
+      - name: Данные из хранилища
+        run: uv run dvc pull
+      - name: Воспроизведение пайплайна
+        run: uv run dvc repro
+      - name: Пайплайн не должен требовать пересчёта
+        run: |
+          uv run dvc status
+          uv run dvc status --json | python3 -c "import json,sys; s=json.load(sys.stdin); sys.exit(f'пайплайн требует пересчёта: {s}' if s else 0)"
+      - name: Тесты с обученной моделью
+        run: uv run pytest -v -rs
+      - name: Метрики в сводку запуска
+        run: |
+          {
+            echo "### Метрики после dvc repro"
+            echo '```json'
+            cat reports/metrics.json
+            echo '```'
+            echo "#### Изменение относительно main"
+            uv run dvc metrics diff origin/main --md 2>/dev/null || echo "нет данных для сравнения"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Метрики комментарием к pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const metrics = fs.readFileSync('reports/metrics.json', 'utf8');
+            const head = `**Метрики после \`dvc repro\`** (коммит ${context.sha.substring(0, 7)})`;
+            const body = [head, '```json', metrics, '```'];
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body.join('\n'),
+            });
